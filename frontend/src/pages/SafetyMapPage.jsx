@@ -183,6 +183,16 @@ export default function SafetyMapPage({ focusPoint, persona, onPersonaChange } =
   useEffect(() => {
     let cancelled = false;
 
+    // 지도 높이가 오른쪽 박스 높이를 따라 바뀌므로(넓은 화면), 컨테이너 크기가 바뀌면 지도에도 알려준다
+    const resizeObserver = new ResizeObserver(([entry]) => {
+      const naver = naverRef.current;
+      const map = mapRef.current;
+      if (!naver || !map) return;
+      const { width, height } = entry.contentRect;
+      map.setSize(new naver.maps.Size(width, height));
+    });
+    if (mapContainerRef.current) resizeObserver.observe(mapContainerRef.current);
+
     loadNaverSdk()
       .then((naver) => {
         if (cancelled || !mapContainerRef.current) return;
@@ -211,6 +221,7 @@ export default function SafetyMapPage({ focusPoint, persona, onPersonaChange } =
 
     return () => {
       cancelled = true;
+      resizeObserver.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -236,10 +247,11 @@ export default function SafetyMapPage({ focusPoint, persona, onPersonaChange } =
       )}
 
       <div className="flex flex-col gap-4 md:flex-row">
-        {/* 모바일(세로 배치)에서 flex-1을 쓰면 기본 높이가 0이 돼서 지도가 안 보임 — 가로 배치(md)에서만 flex-1 */}
+        {/* 모바일(세로 배치)에서 flex-1을 쓰면 기본 높이가 0이 돼서 지도가 안 보임 — 가로 배치(md)에서만 flex-1.
+            가로 배치에서는 높이를 고정하지 않고 오른쪽 박스 높이에 맞춰 늘어나게 해서 하단을 맞춘다 (최소 420px) */}
         <div
           ref={mapContainerRef}
-          className="h-[420px] w-full overflow-hidden rounded-2xl border border-slate-200 shadow-sm md:w-auto md:flex-1"
+          className="h-[420px] w-full overflow-hidden rounded-2xl border border-slate-200 shadow-sm md:h-auto md:min-h-[420px] md:w-auto md:flex-1"
         />
 
         <div className="w-full shrink-0 space-y-3 self-start md:w-56">
@@ -250,11 +262,6 @@ export default function SafetyMapPage({ focusPoint, persona, onPersonaChange } =
           >
             {result?.loading ? "계산 중..." : "정주여건 계산"}
           </button>
-          {!selectedPoint && (
-            <p className="text-center text-xs leading-relaxed text-slate-400">
-              지도를 클릭하거나 주소를 검색해 지점을 먼저 고르세요.
-            </p>
-          )}
 
           <div className="space-y-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <section className="space-y-2">
