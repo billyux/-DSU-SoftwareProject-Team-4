@@ -34,6 +34,17 @@ function makeDotIcon(naver, color) {
   };
 }
 
+// 정주여건을 계산한 지점 표시용 초록 핀 (새로 클릭한, 아직 계산 안 한 지점은 기본 파란 핀이라 구분됨)
+function makeCalculatedPinIcon(naver) {
+  return {
+    content: `<svg width="28" height="38" viewBox="0 0 28 38" xmlns="http://www.w3.org/2000/svg" style="display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,0.35));">
+      <path d="M14 1C7 1 1.5 6.4 1.5 13.3 1.5 22.5 14 37 14 37s12.5-14.5 12.5-23.7C26.5 6.4 21 1 14 1z" fill="#16a34a" stroke="white" stroke-width="2"/>
+      <circle cx="14" cy="13.5" r="4.5" fill="white"/>
+    </svg>`,
+    anchor: new naver.maps.Point(14, 37),
+  };
+}
+
 export default function SafetyMapPage({ focusPoint, persona, onPersonaChange } = {}) {
   const mapContainerRef = useRef(null);
   const mapRef = useRef(null);
@@ -43,6 +54,7 @@ export default function SafetyMapPage({ focusPoint, persona, onPersonaChange } =
   const infoWindowMarkerRef = useRef(null);
   const searchIdRef = useRef(0);
   const lastClickRef = useRef(null);
+  const pendingMarkerRef = useRef(null); // 클릭했지만 아직 계산하지 않은 지점 마커
   const pendingFocusRef = useRef(null);
   const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
@@ -85,21 +97,38 @@ export default function SafetyMapPage({ focusPoint, persona, onPersonaChange } =
     infoWindowRef.current?.close();
   }
 
-  // 지도 클릭·주소 검색은 지점에 마커만 찍는다. 시설 조회와 점수 계산은 "정주여건 계산" 버튼(searchAt)에서 한다
+  function clearPendingMarker() {
+    pendingMarkerRef.current?.setMap(null);
+    pendingMarkerRef.current = null;
+  }
+
+  // 지도 클릭·주소 검색은 "다음에 계산할 지점" 마커만 옮긴다. 시설 조회와 점수 계산은 "정주여건 계산" 버튼(searchAt)에서 한다.
+  // 시설 점을 누르려다 빈 곳을 잘못 클릭해도 이전 계산 결과(점수·시설 점·반경 원)는 지우지 않고 그대로 둔다.
   function selectPoint(lat, lng) {
     const naver = naverRef.current;
     const map = mapRef.current;
     if (!naver || !map) return;
 
-    searchIdRef.current += 1; // 진행 중이던 계산의 응답이 늦게 와도 무시되도록
-    clearOverlays();
-    overlaysRef.current = [new naver.maps.Marker({ position: new naver.maps.LatLng(lat, lng), map })];
+    infoWindowRef.current?.close();
+    const position = new naver.maps.LatLng(lat, lng);
+    if (pendingMarkerRef.current) {
+      pendingMarkerRef.current.setPosition(position);
+    } else {
+      pendingMarkerRef.current = new naver.maps.Marker({ position, map, zIndex: 100 });
+    }
 
     lastClickRef.current = { lat, lng };
     setSelectedPoint({ lat, lng });
+    setError(null);
+  }
+
+  // 검색 범위·가구 유형이 바뀌면 이전 결과는 더 이상 맞지 않으므로 지우고, 선택 지점 마커만 남긴다
+  function resetToPoint(lat, lng) {
+    searchIdRef.current += 1; // 진행 중이던 계산의 응답이 늦게 와도 무시되도록
+    clearOverlays();
     setResult(null);
     setScore(null);
-    setError(null);
+    selectPoint(lat, lng);
   }
 
   async function searchAt(lat, lng) {
@@ -111,9 +140,10 @@ export default function SafetyMapPage({ focusPoint, persona, onPersonaChange } =
     const searchId = ++searchIdRef.current;
 
     clearOverlays();
+    clearPendingMarker(); // 이제 이 지점이 계산 지점이 되므로 아래에서 결과용 마커를 새로 찍는다
 
     const position = new naver.maps.LatLng(lat, lng);
-    const marker = new naver.maps.Marker({ position, map });
+    const marker = new naver.maps.Marker({ position, map, icon: makeCalculatedPinIcon(naver), zIndex: 60 });
     const circle = new naver.maps.Circle({
       map,
       center: position,
@@ -132,6 +162,15 @@ export default function SafetyMapPage({ focusPoint, persona, onPersonaChange } =
     try {
       const scoreResult = await fetchScoreByPoint(lat, lng, personaRef.current, radiusRef.current);
       if (searchId !== searchIdRef.current) return;
+
+      // 반경 안에 시설이 하나도 없으면(종합병원 5km 규칙 제외) 데이터가 없는 지역, 즉 서비스 지역(사상구) 밖으로 본다
+      const hasAnyFacility = scoreResult.categories.some(
+        (c) => c.score_category !== "의료_종합병원" && c.nearby.length > 0
+      );
+      if (!hasAnyFacility) {
+        setResult({ lat, lng, outOfService: true });
+        return;
+      }
 
       // 지도·목록에는 점수 계산에 실제로 쓰인 시설만 보여준다 (이 페르소나에서 가중치가 있는 카테고리, 반경 안).
       // 종합병원은 반경 밖(최대 5km) 최근접 거리로 계산되므로 지도에 그리지 않고 결과에 따로 표시
@@ -229,7 +268,7 @@ export default function SafetyMapPage({ focusPoint, persona, onPersonaChange } =
   // 검색 범위나 페르소나를 바꾸면 이전 계산 결과는 맞지 않으므로 지우고, 마커만 남겨 다시 계산하게 한다
   useEffect(() => {
     if (lastClickRef.current) {
-      selectPoint(lastClickRef.current.lat, lastClickRef.current.lng);
+      resetToPoint(lastClickRef.current.lat, lastClickRef.current.lng);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [radiusM, persona]);
@@ -317,7 +356,16 @@ export default function SafetyMapPage({ focusPoint, persona, onPersonaChange } =
         </div>
       </div>
 
-      {(score || result) && (
+      {result?.outOfService && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-800 shadow-sm">
+          <p className="font-semibold">서비스 지역이 아닙니다.</p>
+          <p className="mt-1 text-amber-700">
+            선택한 위치 반경 {radiusM}m 안에 시설 데이터가 없습니다. 동네 진단은 현재 부산광역시 사상구만 지원합니다.
+          </p>
+        </div>
+      )}
+
+      {(score || result) && !result?.outOfService && (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           {score && (
             <div className="grid gap-6 p-5 md:grid-cols-[200px_1fr] md:items-center">
